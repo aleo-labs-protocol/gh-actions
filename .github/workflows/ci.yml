@@ -1,5 +1,4 @@
-# Lint and test the workflow and actions. Nothing here holds AWS credentials or
-# can start an instance.
+# Lint and test the workflows and actions.
 name: ci
 
 on:

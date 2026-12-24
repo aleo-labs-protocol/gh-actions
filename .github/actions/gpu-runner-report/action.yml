@@ -22,7 +22,7 @@ inputs:
       sampled nvidia-smi value compares two different measurements.
 
       The default is nvidia-smi's figure on a real L4. The runner IS an L4, and
-      start-runner.yml re-tries that shape on every start, so a box sitting on an
+      every start re-tries that shape, so a box sitting on an
       L40S is a transient capacity fallback rather than where it lives.
     required: false
     default: '23034'
@@ -112,7 +112,7 @@ runs:
         esac
 
         # And the converse question: does the peak fit THIS box?
-        # start-runner.yml retypes a box down its capacity ladder when its
+        # A box is retyped down its capacity ladder when its
         # configured shape is short, so the shape running a job can be smaller
         # than any config names and "fits the deployment card" need not imply
         # "fit here". A job can pass the check above and still be one growth
