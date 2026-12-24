@@ -1,47 +1,25 @@
 # gh-actions
 
 The reusable workflows and composite actions that aleo-labs-protocol
-repositories share: starting and running on the self-hosted runner fleet, and
-merging branches forward (`merge-branches.yml`), mirroring branches into
+repositories share: running on the self-hosted runner fleet, merging
+branches forward (`merge-branches.yml`), mirroring branches into
 another repository (`mirror-branches.yml`), bumping crates that have
 security advisories (`bump-advisories.yml`), bumping a pin to another
 repository's branch (`bump-pr`), and telling Slack when a scheduled run turns
-red or green (`notify-ci-state`). The fleet itself — the boxes,
-their provisioning and the AWS role `start-runner.yml` assumes — is managed
+red or green (`notify-ci-state`). The fleet itself is managed
 elsewhere.
 
 This repository is public so that public repositories can call it: GitHub does
 not let a public repository use actions from a private one. Nothing here is
-secret. What decides who can start a box is the AWS role's trust policy, which
-admits named caller repositories only.
+secret.
 
 ## Using it
-Several repositories start runners from CI. The logic is published once, as a
-reusable workflow plus composite actions, so a fix lands once.
+Several repositories run jobs on the fleet. The steps they share are published
+once, as composite actions, so a fix lands once.
 
 ```yaml
 jobs:
-  # ONE start job. It sizes the whole fleet and starts what is missing, so there
-  # is no second caller to keep in step with this one. actions:read is what lets
-  # it count the queue; secrets: inherit carries the runner-census key.
-  start-runners:
-    uses: aleo-labs-protocol/gh-actions/.github/workflows/start-runner.yml@v2
-    permissions: { id-token: write, contents: read, actions: read }
-    secrets: inherit
-    with:
-      role-to-assume: ${{ vars.RUNNER_ROLE_ARN }}
-      runner-app-id: ${{ vars.RUNNER_APP_ID }}
-    # Rejects pull_request_target outright, then admits non-PR triggers and
-    # same-repo PRs. Note the first clause: `event_name != 'pull_request'` is
-    # TRUE for a pull_request_target event, so an `||` guard short-circuits and
-    # lets it through -- on the one trigger where the token is writable.
-    if: >-
-      github.event_name != 'pull_request_target' &&
-      (github.event.pull_request == null ||
-       github.event.pull_request.head.repo.full_name == github.repository)
-
   gpu-test:
-    needs: start-runners
     runs-on: [self-hosted, linux, x64, gpu]
     steps:
       - uses: aleo-labs-protocol/gh-actions/.github/actions/gpu-runner-preflight@v2
@@ -52,109 +30,19 @@ jobs:
         if: always()
 ```
 
-The split is by shape, not by taste. `start-runner` is an entire job, so it is a
-reusable workflow — the caller cannot set `runs-on` for a composite action.
-Preflight and report are steps inside a job the caller must own, because the
-test command differs per repository, so they are composite actions — a reusable
-workflow cannot be interleaved with a caller's own steps.
+A box starts when a job queues for its label, so a caller needs no start job.
 
 ## Fork pull requests on the fleet
 
-A fork's `pull_request` run gets no secrets and no OIDC token, so the guard
-above skips its start job. GitHub holds an outside contributor's run until a
-maintainer approves it, and that approval is what admits the code to the fleet.
-To run an approved fork's fleet jobs, a caller:
+GitHub holds an outside contributor's run until a maintainer approves it, and
+that approval is what admits the code to the fleet. A public caller:
 
-- lets its fleet jobs run when the start job succeeded **or was skipped**, and
-  keeps them to its own repository, so a mirror does not queue them for a box it
-  cannot have;
-- makes its fleet jobs also need a hosted job, such as `check-shared-refs`.
-  GitHub reports a run as `in_progress`, and fires the event the companion
-  listens for, only once none of its ready jobs waits for a runner. Without a
-  hosted job ahead of them, a fork's fleet jobs wait for boxes that only that
-  event starts;
-- adds a companion workflow on `workflow_run`, `types: [in_progress]`, with
-  one job per fleet label that calls `start-runner.yml`. The header of
-  `start-runner.yml` has the block to copy;
 - sets fork-PR approval to all outside contributors
   (`all_external_contributors`). Under GitHub's default, first-time
   contributors only, a returning contributor's run starts unapproved.
-  Organization members and collaborators are never asked for approval.
-
-GitHub runs the companion from the default branch with the caller's secrets, so
-a fork cannot edit it. `in_progress` fires when the approved run starts;
-`requested` fires before approval. `start-runner.yml` admits a `workflow_run`
-only for an in-progress fork pull_request run, and sizes it from the triggering
-workflow's past pull_request runs. The companion must never check out the pull
-request or put a `workflow_run` field into a `run:` script: the fork controls
-its branch name, its commit messages and its workflow names.
-
-## Giving a caller the fleet-wide view
-
-Optional. Without it a caller sizes the fleet from its own queue alone, which is
-smaller than the truth whenever another repository is also building.
-
-The org-wide count needs to ask GitHub which runners are busy, from inside a
-job on `ubuntu-latest` — so it needs a credential that reaches a workflow, and
-a private key only reaches one through a secret.
-
-**Use a single-purpose GitHub App.** A key in org secrets can mint every
-permission its app holds, for any workflow in the org that can read secrets. The
-app that administers this fleet must therefore not be the one whose key goes
-there: it can write org secrets, and that would be handing that power to CI.
-
-One app, one permission:
-
-| | |
-| --- | --- |
-| Organization → Self-hosted runners | **Read-only** |
-| everything else | untouched — no repository permissions at all |
-| Webhook | off |
-
-Create it, **generate a private key**, then **install it** on the org — creating
-and installing are separate steps, and an uninstalled app authenticates fine
-while resolving no installation, which looks like a broken key and is not.
-
-Then store the two halves:
-
-```sh
-gh variable set RUNNER_APP_ID  --org aleo-labs-protocol --visibility all --body <app id>
-gh secret   set RUNNER_APP_KEY --org aleo-labs-protocol --visibility all < path/to/key.pem
-```
-
-The id is a **variable**, not a secret: it is not sensitive, and having it in
-the log makes a misconfiguration diagnosable instead of mysterious.
-
-A caller then passes both through:
-
-```yaml
-  start-cpu-runners:
-    uses: aleo-labs-protocol/gh-actions/.github/workflows/start-runner.yml@v2
-    permissions: { id-token: write, contents: read, actions: read }
-    with:
-      role-to-assume: ${{ vars.RUNNER_ROLE_ARN }}
-      label: cpu
-      runner-app-id: ${{ vars.RUNNER_APP_ID }}
-    secrets:
-      runner_app_key: ${{ secrets.RUNNER_APP_KEY }}
-```
-
-No thresholds in the caller: how deep a queue justifies another box is a
-property of the fleet, and it lives with the fleet. So is which boxes there are:
-the caller names only the label its jobs need, and the fleet is every box whose
-`RunnerLabel` tag is that label, each stepping down its own `CapacityLadder` tag
-when its AZ is short. Provisioning writes both.
-
-**The secret name has underscores on purpose.** GitHub secret names cannot contain
-hyphens, so a `runner-app-key` secret could never be supplied by `secrets: inherit`
-— it would fall back to per-repo sizing silently, forever, with nothing in any
-log to say so.
-
-Everything here fails **open**: no variable, no secret, a key that does not
-match, an app installed elsewhere, a rate-limited listing. Each falls back to
-`busy = 0` — the fleet is then sized from this repository's queue alone, which
-under-provisions rather than over-provisions, and a run is never reddened by a
-count it could not take.
+  Organization members and collaborators are never asked for approval;
+- keeps its fleet jobs to its own repository, so a mirror does not queue them
+  for a box it cannot have.
 
 ## Merging branches
 
@@ -203,9 +91,9 @@ jobs:
 ```
 
 **It pushes as a GitHub App**, because a push made with `github.token` starts no
-workflows. The App is the single-purpose **aleo-labs merge-bot**, for the reason
-given under [Giving a caller the fleet-wide view](#giving-a-caller-the-fleet-wide-view).
-It holds contents, pull requests, issues and workflows write, and nothing else.
+workflows. The App is the single-purpose **aleo-labs merge-bot**, because any
+workflow that can read an App's key can mint every permission the App holds. It
+holds contents, pull requests, issues and workflows write, and nothing else.
 Install it on the calling repository.
 
 Its key lives in an environment named **`merge-bot`** in the calling
@@ -515,36 +403,25 @@ nothing.
 
 ## Versioning
 
-Callers pin a major tag, currently `@v2`. The AWS role trusts `start-runner.yml` **only at a `v*` tag**
-— not a branch, not a SHA — so a caller pinned any other way is denied at STS
-with "Not authorized to perform sts:AssumeRoleWithWebIdentity", which names
-neither the ref nor the claim. Every caller should run `check-shared-refs`: it
-fails on a ref that is not `@vN`.
-
-That makes the org setting "Require actions to be pinned to a full-length commit
-SHA" incompatible with this repository: turned on, it rejects every caller's
-`@v2`, and a SHA pin is refused by the role. Change the role's trust policy
-before turning it on.
+Callers pin a major tag, currently `@v2`. Every caller should run
+`check-shared-refs`: it fails on a ref that is not `@vN`. A branch can be deleted
+or pushed to, and a SHA never sees the fixes that move the tag.
 
 A ruleset on all tags restricts creating, **updating** and deleting them to its
-bypass list. Moving a major tag is an update, and it changes what runs with
-the fleet's AWS credentials in every caller at once, so move it deliberately.
-A change callers must adapt to gets a new major tag instead, as v2 did when it
-dropped the `fleet` and `ladder` inputs.
+bypass list. Moving a major tag is an update, and it changes what every caller
+runs at once, so move it deliberately. A change callers must adapt to gets a new
+major tag instead.
 
-**Trying a change before it is released** needs a tag too, since the role
-trusts nothing else: someone on the bypass list tags the commit `v0-<topic>`,
-a caller branch points at that tag, and the tag is deleted afterwards. The
-ruleset covers it like any other `v*`, and `check-shared-refs` fails on it, so it
-cannot be merged by accident.
+**To try a change before it is released**, point a caller branch at a branch
+here. `check-shared-refs` fails on it, so it cannot be merged by accident.
 
-The actions the shared workflows use run with their callers' credentials: the
-fleet's AWS role, an App key. A caller pins this repository, not what it pulls
+The actions the shared workflows use run with their callers' credentials, such
+as an App key. A caller pins this repository, not what it pulls
 in, so they are pinned to commit SHAs; Dependabot proposes the updates.
 
 ## Development
 
 ```sh
 ./lint-workflow-shell.sh   # shellcheck the shell inside the workflow and action YAML
-./test.sh                  # the steps' own shell, run against stubs; no AWS
+./test.sh                  # the steps' own shell, run against stubs
 ```

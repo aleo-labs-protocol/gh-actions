@@ -1,11 +1,8 @@
 # Fails while any gh-actions ref in the caller's workflows is not a release
-# tag. A SHA is refused too: the AWS role trusts start-runner.yml only at a `v*`
-# tag, so a SHA pin would pass here and fail at STS with "Not authorized to
-# perform sts:AssumeRoleWithWebIdentity", which names neither the ref nor the
-# claim. A branch fails at STS the same way, and GitHub deletes a head branch
-# on merge by default, so one left behind later breaks the caller's CI with
-# `unable to resolve action` -- and while it is live, anyone who can push that
-# branch runs code holding the caller's OIDC token.
+# tag. A SHA is refused too: it never sees the fixes that move the tag. GitHub
+# deletes a head branch on merge by default, so a branch left behind later breaks
+# the caller's CI with `unable to resolve action` -- and while it is live, anyone
+# who can push that branch runs code holding the caller's credentials.
 #
 # Runs in the caller's checkout: the files it reads are theirs. Matched from
 # `uses:` on, not the bare path, so a comment naming the path is not a ref.
